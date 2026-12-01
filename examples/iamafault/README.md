@@ -42,11 +42,6 @@ other fields related to the reference node for the geometry such as the angle wi
 vertical projected on the fault respect to downward `z` direction (depth) or the geodetic
 distance to the reference node.
 
-<style>
-  table td {
-    border: none !important;
-  }
-</style>
 <table border="0">
   <tr valign="middle">
     <td align="center" width="33%"><img src="images/area.png"  alt="area" /></td>
@@ -59,24 +54,6 @@ distance to the reference node.
     <td align="center" width="33%">distance</td>
   </tr>
 </table>
-
-<p align="center">
-  <figure style="display: inline-block; text-align: center; margin: 0 8px;">
-    <img src="images/area.png" width="95%" alt="Area" />
-    <figcaption><sub>Area</sub></figcaption>
-  </figure>
-  <figure style="display: inline-block; text-align: center; margin: 0 8px;">
-    <img src="images/theta.png" width="95%" alt="Theta" />
-    <figcaption><sub>Theta</sub></figcaption>
-  </figure>
-  <figure style="display: inline-block; text-align: center; margin: 0 8px;">
-    <img src="images/distance.png" width="95%" alt="distance" />
-    <figcaption><sub>Distance</sub></figcaption>
-  </figure>
-</p>
-
-
-
 
 using the fields compute with `sgrac-geometry`, a mask is computed for a target magnitude and
 stress drop. The anisotropy of the mask may also be changed in the command line
