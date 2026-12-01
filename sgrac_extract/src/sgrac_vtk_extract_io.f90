@@ -5,11 +5,15 @@ module sgrac_vtk_extract_io
   integer, parameter :: line_len = 512
 contains
 
-subroutine read_parent_vtk(filename, fieldname, px, py, pz, cell, field_values, npoints, ncells)
+subroutine read_parent_vtk(filename, fieldname, px, py, pz, cell, field_values, npoints, ncells, &
+                           metadata_present, source_count, source_indexes, dg_f1, dg_f2, has_foci_distances)
   character(*), intent(in) :: filename, fieldname
   real(pr), allocatable, intent(out) :: px(:), py(:), pz(:)
   integer(pin), allocatable, intent(out) :: cell(:,:), field_values(:)
   integer, intent(out) :: npoints, ncells
+  logical, intent(out) :: metadata_present, has_foci_distances
+  integer, intent(out) :: source_count, source_indexes(2)
+  real(pr), allocatable, intent(out) :: dg_f1(:), dg_f2(:)
   character(len=line_len), allocatable :: lines(:)
   integer :: nlines
 
@@ -17,7 +21,90 @@ subroutine read_parent_vtk(filename, fieldname, px, py, pz, cell, field_values, 
   call read_points(lines, nlines, px, py, pz, npoints)
   call read_triangles(lines, nlines, cell, ncells)
   call read_cell_scalar_as_int(lines, nlines, ncells, fieldname, field_values)
+  call read_source_metadata(lines, nlines, metadata_present, source_count, source_indexes)
+  call read_point_scalar_optional(lines, nlines, npoints, 'dg_f1', dg_f1, has_foci_distances)
+  if (has_foci_distances) then
+     call read_point_scalar_optional(lines, nlines, npoints, 'dg_f2', dg_f2, has_foci_distances)
+  endif
 end subroutine read_parent_vtk
+
+! Read the source indexes written by sgrac-geometry.  These are Fortran
+! indexes (1-based), unlike the VTK connectivity written at the file boundary.
+subroutine read_source_metadata(lines, nlines, present, source_count, source_indexes)
+  character(len=line_len), intent(in) :: lines(:)
+  integer, intent(in) :: nlines
+  logical, intent(out) :: present
+  integer, intent(out) :: source_count, source_indexes(2)
+  character(len=64) :: key, name
+  integer :: i, j, ios, nfields, ifield, ncomp, ntuple, skip_lines
+
+  present = .false.
+  source_count = 0
+  source_indexes = 0
+  do i=1,nlines
+     key = ''; name = ''
+     read(lines(i),*,iostat=ios) key, name, nfields
+     if (ios == 0 .and. trim(key) == 'FIELD' .and. trim(name) == 'sgrac_metadata') then
+        present = .true.
+        j = i + 1
+        do ifield=1,nfields
+           if (j > nlines) exit
+           key = ''
+           read(lines(j),*,iostat=ios) key, ncomp, ntuple
+           if (ios /= 0 .or. j+1 > nlines) exit
+           if (trim(key) == 'distance_source_count') then
+              read(lines(j+1),*,iostat=ios) source_count
+           else if (trim(key) == 'source_node_indexes') then
+              read(lines(j+1),*,iostat=ios) source_indexes(1:min(2,ncomp*ntuple))
+           endif
+           skip_lines = max(1, ntuple)
+           j = j + 1 + skip_lines
+        enddo
+        return
+     endif
+  enddo
+end subroutine read_source_metadata
+
+subroutine read_point_scalar_optional(lines, nlines, npoints, fieldname, values, found)
+  character(len=line_len), intent(in) :: lines(:)
+  integer, intent(in) :: nlines, npoints
+  character(*), intent(in) :: fieldname
+  real(pr), allocatable, intent(out) :: values(:)
+  logical, intent(out) :: found
+  character(len=64) :: key, name, dtype
+  integer :: i, j, ios, point_data_line, lookup_line
+
+  found = .false.
+  point_data_line = -1
+  do i=1,nlines
+     key = ''
+     read(lines(i),*,iostat=ios) key
+     if (ios == 0 .and. trim(key) == 'POINT_DATA') then
+        point_data_line = i
+        exit
+     endif
+  enddo
+  if (point_data_line < 0) return
+
+  do i=point_data_line+1,nlines
+     key = ''; name = ''; dtype = ''
+     read(lines(i),*,iostat=ios) key, name, dtype
+     if (ios == 0 .and. trim(key) == 'SCALARS' .and. trim(name) == trim(fieldname)) then
+        lookup_line = i + 1
+        if (lookup_line + npoints > nlines) return
+        allocate(values(npoints))
+        do j=1,npoints
+           read(lines(lookup_line+j),*,iostat=ios) values(j)
+           if (ios /= 0) then
+              deallocate(values)
+              return
+           endif
+        enddo
+        found = .true.
+        return
+     endif
+  enddo
+end subroutine read_point_scalar_optional
 
 subroutine write_child_vtk(filename, px, py, pz, cell)
   character(*), intent(in) :: filename

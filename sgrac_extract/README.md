@@ -51,8 +51,27 @@ mask == 1
 
 ## Node Numbering
 
-The child mesh is compactly renumbered from `1` upward in ascending parent-node order.
-Parent node identifiers are not preserved in the extracted mesh.
+The child mesh is compactly renumbered. For ordinary input, nodes are ordered in
+ascending parent-node order. When the input contains the metadata written by
+`sgrac-geometry`, source nodes are promoted to the beginning:
+
+- `theta_ellipse`: the source is child node `1` (VTK point id `0`);
+- `foci_ellipse`: focus 1 is child node `1`, focus 2 is child node `2` (VTK
+  point ids `0` and `1`).
+
+For `foci_ellipse`, child node `3` is a discrete ellipse-center candidate. It is
+chosen from the selected nodes by first considering nodes whose `dg_f1` and
+`dg_f2` distances are nearly equal, then selecting the one with the smallest
+`dg_f1 + dg_f2`. If no node passes the near-equality tolerance, the node with
+the smallest distance imbalance is used. Remaining nodes follow in ascending
+parent-node order.
+
+The source metadata uses the internal 1-based Fortran convention; output VTK
+connectivity remains zero-based. Extraction fails if declared source/focus nodes
+are outside the parent mesh or are absent from the selected triangles.
+
+Inputs without SGRAC source metadata retain the original ascending-order
+behavior.
 
 ## Example
 

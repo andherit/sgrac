@@ -7,7 +7,7 @@ As every seismologist knows, a fault is a flat rectangle with a ratio 2:1.
 All the binary are inside `$HOME_SGRAC/bin` and this directory belongs to your `$PATH`
 
 
-## slip building
+## surface extraction
 
 ### sgrac-gmsh-support
 
@@ -42,6 +42,11 @@ other fields related to the reference node for the geometry such as the angle wi
 vertical projected on the fault respect to downward `z` direction (depth) or the geodetic
 distance to the reference node.
 
+<style>
+  table td {
+    border: none !important;
+  }
+</style>
 <table border="0">
   <tr valign="middle">
     <td align="center" width="33%"><img src="images/area.png"  alt="area" /></td>
@@ -54,6 +59,24 @@ distance to the reference node.
     <td align="center" width="33%">distance</td>
   </tr>
 </table>
+
+<p align="center">
+  <figure style="display: inline-block; text-align: center; margin: 0 8px;">
+    <img src="images/area.png" width="95%" alt="Area" />
+    <figcaption><sub>Area</sub></figcaption>
+  </figure>
+  <figure style="display: inline-block; text-align: center; margin: 0 8px;">
+    <img src="images/theta.png" width="95%" alt="Theta" />
+    <figcaption><sub>Theta</sub></figcaption>
+  </figure>
+  <figure style="display: inline-block; text-align: center; margin: 0 8px;">
+    <img src="images/distance.png" width="95%" alt="distance" />
+    <figcaption><sub>Distance</sub></figcaption>
+  </figure>
+</p>
+
+
+
 
 using the fields compute with `sgrac-geometry`, a mask is computed for a target magnitude and
 stress drop. The anisotropy of the mask may also be changed in the command line
@@ -75,7 +98,9 @@ sgrac-mask model=ellipse mw=7.0 stressdrop=3.0e6 anis=0.2 < geom_theta_ellipse.v
   </tr>
 </table>
 
-The last step of this sub-event definition is the extraction of the submesh:
+The last step of this sub-event definition is the extraction of the sub-mesh. In this
+module, the node id are renumbered. The source node used in `sgrac geometry` becomes
+the first node (Id=1 in fortran and Id=0 in Paraview).
 
 ```bash
 sgrac-extract < masked_theta_ellipse.vtk > rupture.vtk
@@ -124,3 +149,43 @@ found in Paraview.
     <td align="center" width="33%"></td>
   </tr>
 </table>
+
+## slip building
+
+On the surface we have created in the previous section, we want to apply different types
+of slip distribution.
+
+For the original sgrac project, we need a smooth slip function and a k-square distribution.
+Inside this project we build the module to construct the smooth slip function and the modules
+to create a Probability Density Function for asperities in order to build the heterogeneous
+slip distribution with K223d package.
+
+```bash
+sgrac-slip-smooth center_node=1 sigma=8000.0 mw=7.0 < rupture.vtk > slip_raw.vtk
+```
+ouput:
+```
+sgrac-slip-smooth diagnostics:
+  mode = physical
+  mw =   7.0000000000000000E+00
+  mu =   3.0000000000000000E+10
+  target M0 =   3.9810717055349858E+19
+  unscaled M0 =   1.0843947179561253E+19
+  final M0 =   3.9810717055350104E+19
+  peak slip =   3.6688409284465382E+00
+```
+
+<table border="0">
+  <tr valign="middle">
+    <td align="center" width="33%"></td>
+    <td align="center" width="33%"><img src="images/smooth_slip.png" alt="theta" /></td>
+    <td align="center" width="33%"></td>
+  </tr>
+  <tr valign="middle">
+    <td align="center" width="33%"></td>
+    <td align="center" width="33%">centered smooth slip function with 0.5m contours</td>
+    <td align="center" width="33%"></td>
+  </tr>
+</table>
+
+
