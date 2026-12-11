@@ -1,29 +1,253 @@
 module sgrac_vtk_field_io
-  use, intrinsic :: iso_fortran_env, only: error_unit
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use, intrinsic :: iso_fortran_env, only: error_unit, input_unit, output_unit, int64, iostat_end, iostat_eor
   use generic
   implicit none
   integer, parameter :: line_len = 512
   private
   public :: line_len
   public :: read_vtk_mesh_and_lines
+  public :: write_added_mesh_scalars
   public :: read_cell_scalar
   public :: remove_cell_scalar
   public :: write_or_replace_cell_scalar
   public :: write_replace_and_remove_cell_scalars
 contains
 
-subroutine read_vtk_mesh_and_lines(filename, lines, nlines, px, py, pz, cell, npoints, ncells)
+subroutine read_vtk_mesh_and_lines(filename, lines, nlines, px, py, pz, cell, npoints, ncells, geometry_end)
   character(*), intent(in) :: filename
   character(len=line_len), allocatable, intent(out) :: lines(:)
   integer, intent(out) :: nlines, npoints, ncells
   real(pr), allocatable, intent(out) :: px(:), py(:), pz(:)
   integer(pin), allocatable, intent(out) :: cell(:,:)
 
-  call read_text_file(filename, lines, nlines)
-  call require_polydata(lines, nlines)
-  call read_points(lines, nlines, px, py, pz, npoints)
-  call read_triangles(lines, nlines, cell, ncells)
+  integer, intent(out), optional :: geometry_end
+  integer :: i, ios
+  character(len=line_len) :: key, dtype
+
+  call read_text_file(filename, lines, nlines, strict_records=present(geometry_end))
+  if (present(geometry_end)) then
+     if (nlines < 5) call vtk_error('incomplete VTK header')
+     if (trim(adjustl(lines(3))) /= 'ASCII') call vtk_error('input must be legacy VTK ASCII')
+     read(lines(4),*,iostat=ios) key, dtype
+     if (ios /= 0 .or. key /= 'DATASET' .or. dtype /= 'POLYDATA') call vtk_error('DATASET must be POLYDATA')
+     i = 5
+     call skip_blank_lines(lines, nlines, i)
+     call read_points(lines, nlines, px, py, pz, npoints, i)
+     call skip_blank_lines(lines, nlines, i)
+     if (i <= nlines) then
+        read(lines(i),*,iostat=ios) key
+        if (ios == 0 .and. key == 'METADATA') call skip_metadata(lines, nlines, i)
+     endif
+     call skip_blank_lines(lines, nlines, i)
+     call read_triangles(lines, nlines, cell, ncells, i)
+     geometry_end = i - 1
+     if (any(cell > npoints)) call vtk_error('POLYGONS node index outside POINTS range')
+  else
+     call require_polydata(lines, nlines)
+     call read_points(lines, nlines, px, py, pz, npoints)
+     call read_triangles(lines, nlines, cell, ncells)
+  endif
 end subroutine read_vtk_mesh_and_lines
+
+! Validate before opening the output, then copy records in their original order.
+subroutine write_added_mesh_scalars(filename, lines, nlines, geometry_end, cell_name, cell_values, point_name, point_values)
+  character(*), intent(in) :: filename, cell_name, point_name
+  character(len=line_len), intent(in) :: lines(:)
+  integer, intent(in) :: nlines, geometry_end
+  real(pr), intent(in) :: cell_values(:), point_values(:)
+  integer :: i, unit, ios, cell_insert, point_insert, tuples, count
+  character(len=line_len) :: key, target, association
+
+  cell_insert = 0
+  point_insert = 0
+  tuples = 0
+  target = ''
+  association = ''
+  i = geometry_end + 1
+  do while (i <= nlines)
+     if (verify(lines(i), ' '//achar(9)) == 0) then
+        i = i + 1
+        cycle
+     endif
+     read(lines(i),*,iostat=ios) key
+     if (ios /= 0) call vtk_error('malformed VTK attribute header')
+     select case (key)
+     case ('CELL_DATA', 'POINT_DATA')
+        read(lines(i),*,iostat=ios) key, count
+        if (ios /= 0) call vtk_error('malformed '//trim(key)//' count')
+        if (association == 'CELL_DATA') cell_insert = i
+        if (association == 'POINT_DATA') point_insert = i
+        association = key
+        if (key == 'CELL_DATA') then
+           if (cell_insert /= 0) call vtk_error('repeated CELL_DATA section')
+           tuples = size(cell_values)
+           target = cell_name
+        else
+           if (point_insert /= 0) call vtk_error('repeated POINT_DATA section')
+           tuples = size(point_values)
+           target = point_name
+        endif
+        if (count /= tuples) call vtk_error(trim(key)//' count does not match mesh')
+        i = i + 1
+     case default
+        call scan_attribute(lines, nlines, i, key, tuples, target)
+     end select
+  enddo
+
+  if (association == 'CELL_DATA') cell_insert = nlines + 1
+  if (association == 'POINT_DATA') point_insert = nlines + 1
+
+  unit = output_unit
+  if (len_trim(filename) /= 0 .and. filename /= '-') then
+     open(newunit=unit, file=filename, status='replace', action='write', iostat=ios)
+     if (ios /= 0) call vtk_error('cannot open output file: '//trim(filename))
+  endif
+  do i=1,nlines+1
+     if (i == cell_insert) call write_scalar_real(unit, cell_name, cell_values, size(cell_values), .true.)
+     if (i == point_insert) call write_scalar_real(unit, point_name, point_values, size(point_values), .true.)
+     if (i <= nlines) write(unit,'(a)') trim(lines(i))
+  enddo
+  if (cell_insert == 0) then
+     write(unit,'(a,i0)') 'CELL_DATA ', size(cell_values)
+     call write_scalar_real(unit, cell_name, cell_values, size(cell_values), .true.)
+  endif
+  if (point_insert == 0) then
+     write(unit,'(a,i0)') 'POINT_DATA ', size(point_values)
+     call write_scalar_real(unit, point_name, point_values, size(point_values), .true.)
+  endif
+  if (unit /= output_unit) close(unit)
+end subroutine write_added_mesh_scalars
+
+subroutine scan_attribute(lines, nlines, i, key, tuples, target)
+  character(len=line_len), intent(in) :: lines(:)
+  integer, intent(in) :: nlines, tuples
+  integer, intent(inout) :: i
+  character(*), intent(in) :: key, target
+  integer :: ios, components, fields, j, field_tuples
+  character(len=line_len) :: label, name, dtype
+
+  if (key == 'METADATA') then
+     call skip_metadata(lines, nlines, i)
+     return
+  endif
+
+  read(lines(i),*,iostat=ios) label, name
+  if (ios /= 0) call vtk_error('malformed '//trim(key)//' header')
+  if (key == 'FIELD') then
+     read(lines(i),*,iostat=ios) label, name, fields
+     if (ios /= 0 .or. fields < 0) call vtk_error('malformed FIELD header')
+     i = i + 1
+     do j=1,fields
+        if (i > nlines) call vtk_error('truncated FIELD')
+        read(lines(i),*,iostat=ios) name, components, field_tuples, dtype
+        if (ios /= 0) call vtk_error('malformed FIELD array header')
+        if (components < 1 .or. field_tuples < 0) call vtk_error('invalid FIELD array size')
+        if (name == target) call vtk_error('attribute already exists: '//trim(name))
+        i = i + 1
+        call scan_values(lines, nlines, i, int(components,int64)*field_tuples)
+     enddo
+     return
+  endif
+
+  if (tuples == 0) call vtk_error('unexpected record after POLYGONS: '//trim(key))
+  if (key /= 'LOOKUP_TABLE' .and. name == target) call vtk_error('attribute already exists: '//trim(name))
+  select case (key)
+  case ('SCALARS')
+     read(lines(i),*,iostat=ios) label, name, dtype
+     if (ios /= 0) call vtk_error('malformed SCALARS header')
+     components = 1
+     read(lines(i),*,iostat=ios) label, name, dtype, components
+     if (ios > 0 .or. components < 1 .or. components > 4) call vtk_error('invalid SCALARS component count')
+     i = i + 1
+     if (i > nlines) call vtk_error('missing SCALARS LOOKUP_TABLE')
+     read(lines(i),*,iostat=ios) label, name
+     if (ios /= 0 .or. label /= 'LOOKUP_TABLE') call vtk_error('missing SCALARS LOOKUP_TABLE')
+  case ('VECTORS', 'NORMALS', 'TENSORS')
+     read(lines(i),*,iostat=ios) label, name, dtype
+     if (ios /= 0) call vtk_error('malformed '//trim(key)//' header')
+     components = 3
+     if (key == 'TENSORS') components = 9
+  case ('COLOR_SCALARS', 'TEXTURE_COORDINATES', 'LOOKUP_TABLE')
+     read(lines(i),*,iostat=ios) label, name, components
+     if (ios /= 0 .or. components < 1) call vtk_error('invalid '//trim(key)//' size')
+     if (key == 'LOOKUP_TABLE') then
+        i = i + 1
+        call scan_values(lines, nlines, i, 4_int64*components)
+        return
+     endif
+  case default
+     call vtk_error('unsupported VTK attribute: '//trim(key))
+  end select
+  i = i + 1
+  call scan_values(lines, nlines, i, int(components,int64)*tuples)
+end subroutine scan_attribute
+
+! VTK permits multiple values per line and arbitrary wrapping of numeric tuples.
+subroutine scan_values(lines, nlines, i, count)
+  character(len=line_len), intent(in) :: lines(:)
+  integer, intent(in) :: nlines
+  integer, intent(inout) :: i
+  integer(int64), intent(in) :: count
+  integer(int64) :: remaining
+  integer :: first, last, ios
+  real(pr) :: value
+  character(*), parameter :: whitespace = ' '//achar(9)
+
+  remaining = count
+  do while (remaining > 0)
+     if (i > nlines) call vtk_error('truncated VTK attribute values')
+     first = verify(lines(i), whitespace)
+     do while (first > 0)
+        last = scan(lines(i)(first:), whitespace)
+        if (last == 0) last = line_len - first + 2
+        if (verify(lines(i)(first:first+last-2), '0123456789+-.eEdD') /= 0) &
+           call vtk_error('invalid or truncated VTK numeric values')
+        read(lines(i)(first:first+last-2),*,iostat=ios) value
+        if (ios /= 0) call vtk_error('invalid VTK numeric value')
+        remaining = remaining - 1
+        if (remaining < 0) call vtk_error('too many VTK attribute values')
+        first = first + last - 1
+        if (first > line_len) exit
+        last = verify(lines(i)(first:), whitespace)
+        if (last == 0) exit
+        first = first + last - 1
+     enddo
+     i = i + 1
+  enddo
+end subroutine scan_values
+
+subroutine skip_metadata(lines, nlines, i)
+  character(len=line_len), intent(in) :: lines(:)
+  integer, intent(in) :: nlines
+  integer, intent(inout) :: i
+
+  ! Legacy array metadata ends at a blank record.
+  i = i + 1
+  do while (i <= nlines)
+     if (verify(lines(i), ' '//achar(9)) == 0) return
+     i = i + 1
+  enddo
+  call vtk_error('missing blank record after METADATA')
+end subroutine skip_metadata
+
+subroutine skip_blank_lines(lines, nlines, i)
+  character(len=line_len), intent(in) :: lines(:)
+  integer, intent(in) :: nlines
+  integer, intent(inout) :: i
+
+  do while (i <= nlines)
+     if (verify(lines(i), ' '//achar(9)) /= 0) exit
+     i = i + 1
+  enddo
+end subroutine skip_blank_lines
+
+subroutine vtk_error(message)
+  character(*), intent(in) :: message
+
+  write(error_unit,'(a)') 'sgrac-vtk-field-io: '//message
+  stop 1
+end subroutine vtk_error
 
 subroutine read_cell_scalar(lines, nlines, fieldname, ncells, found, vals)
   character(len=line_len), intent(in) :: lines(:)
@@ -209,27 +433,35 @@ subroutine write_filtered_cell_data(filename, lines, nlines, fieldname, vals, nc
   if (unit /= 6) close(unit)
 end subroutine write_filtered_cell_data
 
-subroutine read_text_file(filename, lines, nlines)
+subroutine read_text_file(filename, lines, nlines, strict_records)
   character(*), intent(in) :: filename
   character(len=line_len), allocatable, intent(out) :: lines(:)
   integer, intent(out) :: nlines
   character(len=line_len), allocatable :: tmp(:)
-  character(len=line_len) :: line
+  logical, intent(in) :: strict_records
+  character(len=line_len+1) :: line
   integer :: unit, ios, cap
 
   if (len_trim(filename) == 0 .or. trim(filename) == '-') then
-     unit = 5
+     unit = input_unit
   else
      open(newunit=unit, file=trim(filename), status='old', action='read', iostat=ios)
-     if (ios /= 0) stop 'sgrac-vtk-field-io: cannot open input file'
+     if (ios /= 0) call vtk_error('cannot open input file')
   endif
 
   cap = 1024
   allocate(lines(cap))
   nlines = 0
   do
-     read(unit,'(a)',iostat=ios) line
-     if (ios /= 0) exit
+     if (strict_records) then
+        read(unit,'(a)',advance='no',pad='yes',iostat=ios) line
+        if (ios == 0) call vtk_error('input record exceeds VTK reader line limit')
+        if (ios == iostat_eor) ios = 0
+     else
+        read(unit,'(a)',iostat=ios) line
+     endif
+     if (ios == iostat_end) exit
+     if (ios /= 0) call vtk_error('error reading input file')
      if (nlines == cap) then
         allocate(tmp(cap))
         tmp = lines
@@ -240,10 +472,10 @@ subroutine read_text_file(filename, lines, nlines)
         cap = 2*cap
      endif
      nlines = nlines + 1
-     lines(nlines) = line
+     lines(nlines) = line(:line_len)
   enddo
 
-  if (unit /= 5) close(unit)
+  if (unit /= input_unit) close(unit)
 end subroutine read_text_file
 
 subroutine require_polydata(lines, nlines)
@@ -257,20 +489,38 @@ subroutine require_polydata(lines, nlines)
      dtype = ''
      read(lines(i),*,iostat=ios) key, dtype
      if (ios == 0 .and. trim(key) == 'DATASET') then
-        if (trim(dtype) /= 'POLYDATA') stop 'sgrac-vtk-field-io: DATASET must be POLYDATA'
+        if (trim(dtype) /= 'POLYDATA') call vtk_error('DATASET must be POLYDATA')
         return
      endif
   enddo
-  stop 'sgrac-vtk-field-io: DATASET POLYDATA section not found'
+  call vtk_error('DATASET POLYDATA section not found')
 end subroutine require_polydata
 
-subroutine read_points(lines, nlines, px, py, pz, npoints)
+subroutine read_points(lines, nlines, px, py, pz, npoints, next_line)
   character(len=line_len), intent(in) :: lines(:)
   integer, intent(in) :: nlines
   real(pr), allocatable, intent(out) :: px(:), py(:), pz(:)
   integer, intent(out) :: npoints
   character(len=64) :: key, dtype
-  integer :: i, j, ios, point_line
+  integer, intent(inout), optional :: next_line
+  integer :: i, j, ios, point_line, first_line, last_line
+
+  if (present(next_line)) then
+     if (next_line > nlines) call vtk_error('POINTS section not found')
+     read(lines(next_line),*,iostat=ios) key, npoints, dtype
+     if (ios /= 0 .or. key /= 'POINTS') call vtk_error('POINTS section not found')
+     if (npoints <= 0) call vtk_error('POINTS count must be positive')
+     first_line = next_line + 1
+     next_line = first_line
+     call scan_values(lines, nlines, next_line, 3_int64*npoints)
+     last_line = next_line - 1
+     allocate(px(npoints), py(npoints), pz(npoints))
+     read(lines(first_line:last_line),*,iostat=ios) (px(j), py(j), pz(j), j=1,npoints)
+     if (ios /= 0) call vtk_error('error while reading POINTS')
+     if (.not. all(ieee_is_finite(px) .and. ieee_is_finite(py) .and. ieee_is_finite(pz))) &
+        call vtk_error('POINTS coordinates must be finite')
+     return
+  endif
 
   point_line = -1
   npoints = -1
@@ -283,24 +533,45 @@ subroutine read_points(lines, nlines, px, py, pz, npoints)
         exit
      endif
   enddo
-  if (point_line < 0) stop 'sgrac-vtk-field-io: POINTS section not found'
-  if (npoints <= 0) stop 'sgrac-vtk-field-io: POINTS count must be positive'
-  if (point_line + npoints > nlines) stop 'sgrac-vtk-field-io: POINTS section is truncated'
+  if (point_line < 0) call vtk_error('POINTS section not found')
+  if (npoints <= 0) call vtk_error('POINTS count must be positive')
+  if (npoints > nlines - point_line) call vtk_error('POINTS section is truncated')
 
   allocate(px(npoints), py(npoints), pz(npoints))
   do j=1,npoints
      read(lines(point_line+j),*,iostat=ios) px(j), py(j), pz(j)
-     if (ios /= 0) stop 'sgrac-vtk-field-io: error while reading POINTS'
+     if (ios /= 0) call vtk_error('error while reading POINTS')
   enddo
 end subroutine read_points
 
-subroutine read_triangles(lines, nlines, cell, ncells)
+subroutine read_triangles(lines, nlines, cell, ncells, next_line)
   character(len=line_len), intent(in) :: lines(:)
   integer, intent(in) :: nlines
   integer(pin), allocatable, intent(out) :: cell(:,:)
   integer, intent(out) :: ncells
   character(len=64) :: key
-  integer :: i, j, ios, total_size, nverts, poly_line
+  integer, intent(inout), optional :: next_line
+  integer :: i, j, ios, total_size, nverts, poly_line, first_line, last_line
+  integer(pin), allocatable :: vertex_counts(:)
+
+  if (present(next_line)) then
+     if (next_line > nlines) call vtk_error('POLYGONS section not found')
+     read(lines(next_line),*,iostat=ios) key, ncells, total_size
+     if (ios /= 0 .or. key /= 'POLYGONS') call vtk_error('POLYGONS section not found')
+     if (ncells <= 0) call vtk_error('POLYGONS count must be positive')
+     if (total_size /= 4_int64*ncells) call vtk_error('POLYGONS size must match triangular connectivity')
+     first_line = next_line + 1
+     next_line = first_line
+     call scan_values(lines, nlines, next_line, int(total_size,int64))
+     last_line = next_line - 1
+     allocate(cell(ncells,3), vertex_counts(ncells))
+     read(lines(first_line:last_line),*,iostat=ios) (vertex_counts(j), cell(j,:), j=1,ncells)
+     if (ios /= 0) call vtk_error('error while reading POLYGONS')
+     if (any(vertex_counts /= 3)) call vtk_error('only triangular POLYGONS are supported')
+     if (any(cell < 0_pin) .or. any(cell == huge(0_pin))) call vtk_error('POLYGONS node index outside POINTS range')
+     cell = cell + 1_pin
+     return
+  endif
 
   poly_line = -1
   ncells = -1
@@ -312,19 +583,19 @@ subroutine read_triangles(lines, nlines, cell, ncells)
         exit
      endif
      if (ios == 0 .and. trim(key) == 'CELLS') then
-        stop 'sgrac-vtk-field-io: CELLS input is not supported; use POLYDATA POLYGONS'
+        call vtk_error('CELLS input is not supported; use POLYDATA POLYGONS')
      endif
   enddo
-  if (poly_line < 0) stop 'sgrac-vtk-field-io: POLYGONS section not found'
-  if (ncells <= 0) stop 'sgrac-vtk-field-io: POLYGONS count must be positive'
-  if (total_size /= 4 * ncells) stop 'sgrac-vtk-field-io: POLYGONS size must match triangular connectivity'
-  if (poly_line + ncells > nlines) stop 'sgrac-vtk-field-io: POLYGONS section is truncated'
+  if (poly_line < 0) call vtk_error('POLYGONS section not found')
+  if (ncells <= 0) call vtk_error('POLYGONS count must be positive')
+  if (total_size /= 4_int64 * ncells) call vtk_error('POLYGONS size must match triangular connectivity')
+  if (ncells > nlines - poly_line) call vtk_error('POLYGONS section is truncated')
 
   allocate(cell(ncells,3))
   do j=1,ncells
      read(lines(poly_line+j),*,iostat=ios) nverts, cell(j,1), cell(j,2), cell(j,3)
-     if (ios /= 0) stop 'sgrac-vtk-field-io: error while reading POLYGONS'
-     if (nverts /= 3) stop 'sgrac-vtk-field-io: only triangular POLYGONS are supported'
+     if (ios /= 0) call vtk_error('error while reading POLYGONS')
+     if (nverts /= 3) call vtk_error('only triangular POLYGONS are supported')
      cell(j,1:3) = cell(j,1:3) + 1_pin
   enddo
 end subroutine read_triangles
@@ -472,16 +743,22 @@ logical function should_remove_scalar(line, fieldname, remove_fields, nremove, r
   enddo
 end function should_remove_scalar
 
-subroutine write_scalar_real(unit, name, vals, n)
+subroutine write_scalar_real(unit, name, vals, n, wide_exponent)
   integer, intent(in) :: unit, n
   character(*), intent(in) :: name
   real(pr), intent(in) :: vals(n)
+  logical, intent(in), optional :: wide_exponent
+  character(len=12) :: value_format
   integer :: i
 
   write(unit,'(a,a,a)') 'SCALARS ', trim(name), ' double 1'
   write(unit,'(a)') 'LOOKUP_TABLE default'
+  value_format = '(es24.16)'
+  if (present(wide_exponent)) then
+     if (wide_exponent) value_format = '(es24.16e3)'
+  endif
   do i=1,n
-     write(unit,'(es24.16)') vals(i)
+     write(unit,value_format) vals(i)
   enddo
 end subroutine write_scalar_real
 
