@@ -117,7 +117,7 @@ found in Paraview.
 <table border="0">
   <tr valign="middle">
     <td align="center" width="33%"></td>
-    <td align="center" width="33%"><img src="images/sum_distance.png" alt="theta" /></td>
+    <td align="center" width="33%"><img src="images/sum_distance.png" alt="distance sum" /></td>
     <td align="center" width="33%"></td>
   </tr>
   <tr valign="middle">
@@ -138,7 +138,7 @@ to create a Probability Density Function for asperities in order to build the he
 slip distribution with K223d package.
 
 ```bash
-sgrac-slip-smooth center_node=1 sigma=8000.0 mw=7.0 < rupture.vtk > slip_raw.vtk
+sgrac-slip-smooth center_node=1 sigma=8000.0 mw=7.0 < scratch_rupture.vtk > scratch_slip.vtk
 ```
 ouput:
 ```
@@ -155,7 +155,7 @@ sgrac-slip-smooth diagnostics:
 <table border="0">
   <tr valign="middle">
     <td align="center" width="33%"></td>
-    <td align="center" width="33%"><img src="images/smooth_slip.png" alt="theta" /></td>
+    <td align="center" width="33%"><img src="images/smooth_slip.png" alt="slip" /></td>
     <td align="center" width="33%"></td>
   </tr>
   <tr valign="middle">
@@ -165,4 +165,29 @@ sgrac-slip-smooth diagnostics:
   </tr>
 </table>
 
+## time building
 
+The time building is the core of the sgrac project. The scope is to analyze the modification
+of the source time function at the fault scale with different types of rupture velocity correlations
+and behaviors.
+
+The operation is composed by two concatenated modules, one for the velocity and one for the time.
+The simplex velocity distribution, that will be used as references, is a constant velocity with
+no correlation with other source parameters.
+
+```bash
+sgrac-velocity type=constant velocity=3000 source=2037 < scratch_slip.vtk | sgrac-time > scratch_time.vtk
+```
+
+<table border="0">
+  <tr valign="middle">
+    <td align="center" width="33%"></td>
+    <td align="center" width="33%"><img src="images/time_constant.png" alt="time" /></td>
+    <td align="center" width="33%"></td>
+  </tr>
+  <tr valign="middle">
+    <td align="center" width="33%"></td>
+    <td align="center" width="33%">isochrones of the rupture history with a constant velocity</td>
+    <td align="center" width="33%"></td>
+  </tr>
+</table>

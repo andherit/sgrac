@@ -5,6 +5,12 @@ module sgrac_vtk_field_io
   implicit none
   integer, parameter :: line_len = 512
   private
+  type, public :: scalar_records
+     private
+     integer :: first = 0, last = 0
+     character(len=line_len) :: dtype = ''
+  end type scalar_records
+  public :: read_required_mesh_scalars, write_updated_scalar_values
   public :: line_len
   public :: read_vtk_mesh_and_lines
   public :: write_added_mesh_scalars
@@ -56,7 +62,88 @@ subroutine write_added_mesh_scalars(filename, lines, nlines, geometry_end, cell_
   character(len=line_len), intent(in) :: lines(:)
   integer, intent(in) :: nlines, geometry_end
   real(pr), intent(in) :: cell_values(:), point_values(:)
-  integer :: i, unit, ios, cell_insert, point_insert, tuples, count
+  integer :: i, unit, cell_insert, point_insert
+
+  call scan_mesh_attributes(lines, nlines, geometry_end, cell_name, size(cell_values), &
+                            point_name, size(point_values), cell_insert, point_insert)
+  call open_vtk_output(filename, unit)
+  do i=1,nlines+1
+     if (i == cell_insert) call write_scalar_real(unit, cell_name, cell_values, size(cell_values), .true.)
+     if (i == point_insert) call write_scalar_real(unit, point_name, point_values, size(point_values), .true.)
+     if (i <= nlines) write(unit,'(a)') trim(lines(i))
+  enddo
+  if (cell_insert == 0) then
+     write(unit,'(a,i0)') 'CELL_DATA ', size(cell_values)
+     call write_scalar_real(unit, cell_name, cell_values, size(cell_values), .true.)
+  endif
+  if (point_insert == 0) then
+     write(unit,'(a,i0)') 'POINT_DATA ', size(point_values)
+     call write_scalar_real(unit, point_name, point_values, size(point_values), .true.)
+  endif
+  if (unit /= output_unit) close(unit)
+end subroutine write_added_mesh_scalars
+
+subroutine read_required_mesh_scalars(lines, nlines, geometry_end, cell_name, ncells, cell_values, &
+                                      point_name, npoints, point_values, point_records)
+  character(*), intent(in) :: cell_name, point_name
+  character(len=line_len), intent(in) :: lines(:)
+  integer, intent(in) :: nlines, geometry_end, ncells, npoints
+  real(pr), intent(out) :: cell_values(ncells), point_values(npoints)
+  type(scalar_records), intent(out) :: point_records
+  type(scalar_records) :: cell_records
+  integer :: cell_insert, point_insert, ios
+
+  call scan_mesh_attributes(lines, nlines, geometry_end, cell_name, ncells, point_name, npoints, &
+                            cell_insert, point_insert, cell_records, point_records)
+  if (cell_records%first == 0) call vtk_error('missing CELL_DATA scalar '//cell_name)
+  if (point_records%first == 0) call vtk_error('missing POINT_DATA scalar '//point_name)
+  if (point_records%dtype /= 'float' .and. point_records%dtype /= 'double') &
+     call vtk_error('updated POINT_DATA scalar must use float or double: '//point_name)
+  read(lines(cell_records%first:cell_records%last),*,iostat=ios) cell_values
+  if (ios /= 0) call vtk_error('cannot read CELL_DATA scalar '//cell_name)
+  read(lines(point_records%first:point_records%last),*,iostat=ios) point_values
+  if (ios /= 0) call vtk_error('cannot read POINT_DATA scalar '//point_name)
+end subroutine read_required_mesh_scalars
+
+subroutine write_updated_scalar_values(filename, lines, nlines, records, values)
+  character(*), intent(in) :: filename
+  character(len=line_len), intent(in) :: lines(:)
+  integer, intent(in) :: nlines
+  type(scalar_records), intent(in) :: records
+  real(pr), intent(in) :: values(:)
+  integer :: unit, i
+
+  call open_vtk_output(filename, unit)
+  do i=1,records%first-1
+     write(unit,'(a)') trim(lines(i))
+  enddo
+  call write_real_values(unit, values, .true.)
+  do i=records%last+1,nlines
+     write(unit,'(a)') trim(lines(i))
+  enddo
+  if (unit /= output_unit) close(unit)
+end subroutine write_updated_scalar_values
+
+subroutine open_vtk_output(filename, unit)
+  character(*), intent(in) :: filename
+  integer, intent(out) :: unit
+  integer :: ios
+
+  unit = output_unit
+  if (len_trim(filename) /= 0 .and. filename /= '-') then
+     open(newunit=unit, file=filename, status='replace', action='write', iostat=ios)
+     if (ios /= 0) call vtk_error('cannot open output file: '//trim(filename))
+  endif
+end subroutine open_vtk_output
+
+subroutine scan_mesh_attributes(lines, nlines, geometry_end, cell_name, ncells, point_name, npoints, &
+                                cell_insert, point_insert, cell_records, point_records)
+  character(*), intent(in) :: cell_name, point_name
+  character(len=line_len), intent(in) :: lines(:)
+  integer, intent(in) :: nlines, geometry_end, ncells, npoints
+  integer, intent(out) :: cell_insert, point_insert
+  type(scalar_records), optional, intent(inout) :: cell_records, point_records
+  integer :: i, ios, tuples, count
   character(len=line_len) :: key, target, association
 
   cell_insert = 0
@@ -81,50 +168,37 @@ subroutine write_added_mesh_scalars(filename, lines, nlines, geometry_end, cell_
         association = key
         if (key == 'CELL_DATA') then
            if (cell_insert /= 0) call vtk_error('repeated CELL_DATA section')
-           tuples = size(cell_values)
+           tuples = ncells
            target = cell_name
         else
            if (point_insert /= 0) call vtk_error('repeated POINT_DATA section')
-           tuples = size(point_values)
+           tuples = npoints
            target = point_name
         endif
         if (count /= tuples) call vtk_error(trim(key)//' count does not match mesh')
         i = i + 1
      case default
-        call scan_attribute(lines, nlines, i, key, tuples, target)
+        if (association == 'CELL_DATA') then
+           call scan_attribute(lines, nlines, i, key, tuples, target, cell_records)
+        else
+           call scan_attribute(lines, nlines, i, key, tuples, target, point_records)
+        endif
      end select
   enddo
 
   if (association == 'CELL_DATA') cell_insert = nlines + 1
   if (association == 'POINT_DATA') point_insert = nlines + 1
 
-  unit = output_unit
-  if (len_trim(filename) /= 0 .and. filename /= '-') then
-     open(newunit=unit, file=filename, status='replace', action='write', iostat=ios)
-     if (ios /= 0) call vtk_error('cannot open output file: '//trim(filename))
-  endif
-  do i=1,nlines+1
-     if (i == cell_insert) call write_scalar_real(unit, cell_name, cell_values, size(cell_values), .true.)
-     if (i == point_insert) call write_scalar_real(unit, point_name, point_values, size(point_values), .true.)
-     if (i <= nlines) write(unit,'(a)') trim(lines(i))
-  enddo
-  if (cell_insert == 0) then
-     write(unit,'(a,i0)') 'CELL_DATA ', size(cell_values)
-     call write_scalar_real(unit, cell_name, cell_values, size(cell_values), .true.)
-  endif
-  if (point_insert == 0) then
-     write(unit,'(a,i0)') 'POINT_DATA ', size(point_values)
-     call write_scalar_real(unit, point_name, point_values, size(point_values), .true.)
-  endif
-  if (unit /= output_unit) close(unit)
-end subroutine write_added_mesh_scalars
+end subroutine scan_mesh_attributes
 
-subroutine scan_attribute(lines, nlines, i, key, tuples, target)
+subroutine scan_attribute(lines, nlines, i, key, tuples, target, records)
   character(len=line_len), intent(in) :: lines(:)
   integer, intent(in) :: nlines, tuples
   integer, intent(inout) :: i
   character(*), intent(in) :: key, target
+  type(scalar_records), optional, intent(inout) :: records
   integer :: ios, components, fields, j, field_tuples
+  logical :: requested
   character(len=line_len) :: label, name, dtype
 
   if (key == 'METADATA') then
@@ -151,7 +225,12 @@ subroutine scan_attribute(lines, nlines, i, key, tuples, target)
   endif
 
   if (tuples == 0) call vtk_error('unexpected record after POLYGONS: '//trim(key))
-  if (key /= 'LOOKUP_TABLE' .and. name == target) call vtk_error('attribute already exists: '//trim(name))
+  requested = key /= 'LOOKUP_TABLE' .and. name == target
+  if (requested) then
+     if (.not. present(records)) call vtk_error('attribute already exists: '//trim(name))
+     if (records%first /= 0) call vtk_error('attribute already exists: '//trim(name))
+     if (key /= 'SCALARS') call vtk_error('expected a scalar attribute for '//trim(name))
+  endif
   select case (key)
   case ('SCALARS')
      read(lines(i),*,iostat=ios) label, name, dtype
@@ -159,6 +238,7 @@ subroutine scan_attribute(lines, nlines, i, key, tuples, target)
      components = 1
      read(lines(i),*,iostat=ios) label, name, dtype, components
      if (ios > 0 .or. components < 1 .or. components > 4) call vtk_error('invalid SCALARS component count')
+     if (requested .and. components /= 1) call vtk_error('expected one value per tuple for '//trim(name))
      i = i + 1
      if (i > nlines) call vtk_error('missing SCALARS LOOKUP_TABLE')
      read(lines(i),*,iostat=ios) label, name
@@ -180,7 +260,12 @@ subroutine scan_attribute(lines, nlines, i, key, tuples, target)
      call vtk_error('unsupported VTK attribute: '//trim(key))
   end select
   i = i + 1
+  if (requested) then
+     records%first = i
+     records%dtype = dtype
+  endif
   call scan_values(lines, nlines, i, int(components,int64)*tuples)
+  if (requested) records%last = i - 1
 end subroutine scan_attribute
 
 ! VTK permits multiple values per line and arbitrary wrapping of numeric tuples.
@@ -748,18 +833,25 @@ subroutine write_scalar_real(unit, name, vals, n, wide_exponent)
   character(*), intent(in) :: name
   real(pr), intent(in) :: vals(n)
   logical, intent(in), optional :: wide_exponent
+  write(unit,'(a,a,a)') 'SCALARS ', trim(name), ' double 1'
+  write(unit,'(a)') 'LOOKUP_TABLE default'
+  call write_real_values(unit, vals, wide_exponent)
+end subroutine write_scalar_real
+
+subroutine write_real_values(unit, vals, wide_exponent)
+  integer, intent(in) :: unit
+  real(pr), intent(in) :: vals(:)
+  logical, intent(in), optional :: wide_exponent
   character(len=12) :: value_format
   integer :: i
 
-  write(unit,'(a,a,a)') 'SCALARS ', trim(name), ' double 1'
-  write(unit,'(a)') 'LOOKUP_TABLE default'
   value_format = '(es24.16)'
   if (present(wide_exponent)) then
      if (wide_exponent) value_format = '(es24.16e3)'
   endif
-  do i=1,n
+  do i=1,size(vals)
      write(unit,value_format) vals(i)
   enddo
-end subroutine write_scalar_real
+end subroutine write_real_values
 
 end module sgrac_vtk_field_io

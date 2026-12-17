@@ -34,10 +34,13 @@ Diagnostics go to standard error.
 
 ## Examples
 
+supposing the executable directory is the PATH list, the code can be called in different
+ways.
+
 ```bash
-bin/sgrac-velocity in=input.vtk out=output.vtk type=constant velocity=2500.0 source=123
-bin/sgrac-velocity type=constant velocity=2500.0 source=123 < input.vtk > output.vtk
-cat input.vtk | bin/sgrac-velocity type=constant velocity=2500.0 source=123 > output.vtk
+sgrac-velocity in=input.vtk out=output.vtk type=constant velocity=2500.0 source=123
+sgrac-velocity type=constant velocity=2500.0 source=123 < input.vtk > output.vtk
+cat input.vtk | sgrac-velocity type=constant velocity=2500.0 source=123 > output.vtk
 ```
 
 Version 1 supports a single source and a spatially constant velocity. The
